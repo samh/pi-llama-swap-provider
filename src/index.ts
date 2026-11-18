@@ -2,29 +2,31 @@ import { createProvider, type ApiKeyCredential } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { API_KEY_ENV, login, resolveAuth } from "./auth.js";
 import { configurationForRefresh, fetchCatalogue } from "./models.js";
-import { formatPromptProgress, type PromptProgress } from "./prompt-progress.js";
-import { llamaSwapResponsesApi, setPromptProgressListener } from "./responses-stream.js";
+import { formatPromptProgress } from "./prompt-progress.js";
+import { llamaSwapResponsesApi, setModelLoadingListener, setPromptProgressListener } from "./responses-stream.js";
 
 const PROVIDER_ID = "llama-swap";
 
 function installProgressMessage(ctx: ExtensionContext): { clear(): void; dispose(): void } {
-  let pending: PromptProgress | undefined;
+  let pending: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const render = () => {
     timer = undefined;
-    ctx.ui.setWorkingMessage(pending ? formatPromptProgress(pending) : undefined);
+    ctx.ui.setWorkingMessage(pending);
   };
 
-  setPromptProgressListener((progress) => {
-    pending = progress;
-    if (!progress) {
+  const update = (message: string | undefined) => {
+    pending = message;
+    if (!message) {
       if (timer) clearTimeout(timer);
       render();
     } else if (!timer) {
       timer = setTimeout(render, 100);
     }
-  });
+  };
+  setModelLoadingListener(update);
+  setPromptProgressListener((progress) => update(progress ? formatPromptProgress(progress) : undefined));
 
   const clear = () => {
     if (timer) clearTimeout(timer);
@@ -36,6 +38,7 @@ function installProgressMessage(ctx: ExtensionContext): { clear(): void; dispose
     clear,
     dispose() {
       clear();
+      setModelLoadingListener(undefined);
       setPromptProgressListener(undefined);
     },
   };
@@ -109,7 +112,7 @@ export default async function llamaSwapExtension(pi: ExtensionAPI): Promise<void
   pi.on("session_start", (_event, ctx) => {
     activeContext = ctx;
     progressMessage?.dispose();
-    progressMessage = installProgressMessage(ctx);
+    progressMessage = ctx.hasUI ? installProgressMessage(ctx) : undefined;
   });
   pi.on("model_select", () => progressMessage?.clear());
   pi.on("session_shutdown", () => {

@@ -1,6 +1,6 @@
 # pi-llama-swap-provider
 
-A dynamic [pi](https://pi.dev) provider for llama-swap. It discovers eligible coding models from `/v1/models`, sends inference through the OpenAI Responses API, and displays llama-server prompt-prefill progress in pi's working indicator.
+A dynamic [pi](https://pi.dev) provider for llama-swap. It discovers eligible coding models from `/v1/models`, sends inference through the OpenAI Responses API, and displays model loading and prompt-prefill progress in pi's working indicator.
 
 ## Acknowledgements
 
@@ -15,6 +15,8 @@ I got the idea for the prompt-processing progress display from [OpenLumara](http
 - a backend implementing `/v1/responses`
 
 Prompt progress uses the non-standard `return_progress: true` request field; this is documented in the [llama-server README](https://github.com/ggml-org/llama.cpp/tree/master/tools/server). Backends that ignore it should continue normally without a progress widget.
+
+Model loading uses llama-swap's `/api/events` endpoint. Pi shows “Loading model” while the requested model is starting. With [llama-swap v263](https://github.com/mostlygeek/llama-swap/releases/tag/v263) or later, Pi also shows the percentage and stage message when the backend reports them in its health check. If a reverse proxy fronts llama-swap, expose `/api/events` to enable the indicator. Inference continues if the endpoint is unavailable.
 
 ## Install
 

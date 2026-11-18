@@ -18,6 +18,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/compat";
+import { watchModelLoading } from "./model-loading.js";
 import { parsePromptProgress, type PromptProgress } from "./prompt-progress.js";
 
 type EventRecord = Record<string, unknown> & { type?: string; output_index?: number; item_id?: string };
@@ -124,6 +125,7 @@ function progressFetch(
   delegate: typeof fetch,
   omitAuthorization: boolean,
   callbacks: NormalizationCallbacks,
+  model: Model<any>,
 ): typeof fetch {
   return async (input, init) => {
     let nextInput = input;
@@ -134,7 +136,30 @@ function progressFetch(
       if (input instanceof Request && init === undefined) nextInput = new Request(input, { headers });
       else nextInit = { ...init, headers };
     }
-    const response = await delegate(nextInput, nextInit);
+    const listener = loadingListener;
+    const loading = listener ? new AbortController() : undefined;
+    let lastLoadingMessage: string | undefined;
+    const reportLoading = (message: string | undefined) => {
+      if (listener !== loadingListener || message === lastLoadingMessage) return;
+      lastLoadingMessage = message;
+      listener?.(message);
+    };
+    if (loading) {
+      const request = nextInput instanceof Request ? nextInput : undefined;
+      const headers = new Headers(nextInit?.headers ?? request?.headers);
+      const requestSignal = nextInit?.signal ?? request?.signal;
+      const signal = requestSignal ? AbortSignal.any([loading.signal, requestSignal]) : loading.signal;
+      if (!signal.aborted) {
+        void watchModelLoading(delegate, model.baseUrl, model.id, headers.get("authorization"), signal, reportLoading);
+      }
+    }
+    let response: Response;
+    try {
+      response = await delegate(nextInput, nextInit);
+    } finally {
+      loading?.abort();
+      reportLoading(undefined);
+    }
     if (!response.body) return response;
     const headers = new Headers(response.headers);
     headers.delete("content-length");
@@ -148,12 +173,17 @@ function progressFetch(
 }
 
 let progressListener: ((progress: PromptProgress | undefined) => void) | undefined;
+let loadingListener: ((message: string | undefined) => void) | undefined;
 
 export function setPromptProgressListener(listener: typeof progressListener): void {
   progressListener = listener;
 }
 
-function requestOptions<T extends StreamOptions>(options: T | undefined): T {
+export function setModelLoadingListener(listener: typeof loadingListener): void {
+  loadingListener = listener;
+}
+
+function requestOptions<T extends StreamOptions>(model: Model<any>, options: T | undefined): T {
   const originalPayload = options?.onPayload;
   const originalFetch = options?.fetch ?? globalThis.fetch;
   return {
@@ -162,7 +192,7 @@ function requestOptions<T extends StreamOptions>(options: T | undefined): T {
     fetch: progressFetch(originalFetch, !options?.apiKey, {
       onProgress: (progress) => progressListener?.(progress),
       onOutput: () => progressListener?.(undefined),
-    }),
+    }, model),
     onPayload: async (payload, model) => {
       let next = originalPayload ? (await originalPayload(payload, model)) ?? payload : payload;
       if (typeof next !== "object" || next === null) return next;
@@ -200,9 +230,9 @@ function clearOnTermination(inner: AssistantMessageEventStream): AssistantMessag
 
 export const llamaSwapResponsesApi: ProviderStreams = {
   stream(model: Model<any>, context: TranscriptContext, options?: StreamOptions): AssistantMessageEventStream {
-    return clearOnTermination(upstream.stream(model, context, requestOptions(options)));
+    return clearOnTermination(upstream.stream(model, context, requestOptions(model, options)));
   },
   streamSimple(model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): AssistantMessageEventStream {
-    return clearOnTermination(upstream.streamSimple(model, context, requestOptions(options)));
+    return clearOnTermination(upstream.streamSimple(model, context, requestOptions(model, options)));
   },
 };

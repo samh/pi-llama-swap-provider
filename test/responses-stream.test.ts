@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   llamaSwapResponsesApi,
   normalizeResponsesEvents,
+  setModelLoadingListener,
   setPromptProgressListener,
 } from "../src/responses-stream.js";
 
@@ -51,7 +52,7 @@ describe("Responses event normalization", () => {
     expect(output[2]).toMatchObject({ output_index: 0, delta: "ok" });
   });
 
-  it("streams normally when the server ignores return_progress", async () => {
+  it.each(["unavailable", "available"])("streams with an %s model status feed and no prompt progress", async (status) => {
     const item = {
       id: "message-1",
       type: "message",
@@ -76,9 +77,37 @@ describe("Responses event normalization", () => {
       { type: "response.completed", response },
     ];
     const sse = `${payloads.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`;
-    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
-      expect(JSON.parse(init?.body as string)).toMatchObject({ return_progress: true });
+    const loading = vi.fn();
+    let loadingShown!: () => void;
+    const waitForLoading = new Promise<void>((resolve) => { loadingShown = resolve; });
+    const statusEvent = (models: unknown[]) =>
+      `data: ${JSON.stringify({ type: "modelStatus", data: JSON.stringify(models) })}\n\n`;
+    let statusSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      if (String(input).endsWith("/api/events")) {
+        expect(String(input)).toBe("https://server.example/api/events");
+        statusSignal = init?.signal;
+        if (status === "unavailable") return new Response(null, { status: 403 });
+        const statuses = [
+          { id: "other-model", state: "starting", loadingProgress: 0.9 },
+          { id: "canonical-model", aliases: ["fixture-model"], state: "starting" },
+        ];
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode(statusEvent(statuses)));
+            const next = statusEvent([statuses[0], {
+              ...statuses[1], loadingProgress: 0.42, loadingMessage: "loading tensors",
+            }]);
+            controller.enqueue(encoder.encode(next.slice(0, 15)));
+            controller.enqueue(encoder.encode(next.slice(15)));
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      }
+      expect(JSON.parse(init?.body as string)).toMatchObject({ return_progress: true });
+      if (status === "available") await waitForLoading;
       return new Response(sse, { headers: { "content-type": "text/event-stream" } });
     });
     const model: Model<"openai-responses"> = {
@@ -95,6 +124,10 @@ describe("Responses event normalization", () => {
     };
     const progress = vi.fn();
     setPromptProgressListener((value) => { if (value) progress(value); });
+    setModelLoadingListener((value) => {
+      loading(value);
+      if (value?.includes("42%")) loadingShown();
+    });
     try {
       const message = await llamaSwapResponsesApi.streamSimple(
         model,
@@ -104,7 +137,12 @@ describe("Responses event normalization", () => {
       expect(message.content).toMatchObject([{ type: "text", text: "ok" }]);
       expect(message.stopReason).toBe("stop");
       expect(progress).not.toHaveBeenCalled();
+      expect(statusSignal?.aborted).toBe(true);
+      expect(loading.mock.calls.map(([message]) => message)).toEqual(status === "available"
+        ? ["Loading model", "Loading model 42% · loading tensors", undefined]
+        : []);
     } finally {
+      setModelLoadingListener(undefined);
       setPromptProgressListener(undefined);
     }
   });
