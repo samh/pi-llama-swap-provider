@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- Show llama-swap model loading status in pi's working indicator, including
+  backend-reported percentages and stage messages when available. Inference
+  continues if the event endpoint is unavailable.
+
 ### Changed
 
 - Show prompt-prefill progress in pi's existing working indicator instead of
@@ -13,6 +21,8 @@ All notable changes to this project will be documented in this file.
 
 - Expose the extension through a root entry point so pi displays the package
   without a `:src` suffix.
+- Handle older pi versions that return no result from model refresh after
+  login, and report refresh failures without unhandled rejections.
 
 ## [0.1.1] - 2026-09-21
 
